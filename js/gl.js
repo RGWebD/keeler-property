@@ -6,19 +6,18 @@
   const VERT = `#version 300 es
 in vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }`;
 
-  function stage(canvas, frag, alpha) {
+  async function stage(canvas, frag, alpha) {
     const gl = canvas.getContext('webgl2', { alpha: !!alpha, premultipliedAlpha: true, antialias: false, powerPreference: 'high-performance' });
     if (!gl) return null;
-    const sh = (type, src) => {
-      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-      return s;
-    };
-    const prog = gl.createProgram();
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, frag));
-    gl.bindAttribLocation(prog, 0, 'p');
-    gl.linkProgram(prog); gl.useProgram(prog);
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const side = gl.getExtension('KHR_parallel_shader_compile'), prog = gl.createProgram();
+    const v = sh(gl.VERTEX_SHADER, VERT), f = sh(gl.FRAGMENT_SHADER, frag);
+    gl.attachShader(prog, v); gl.attachShader(prog, f);
+    gl.bindAttribLocation(prog, 0, 'p'); gl.linkProgram(prog);
+    // asking for the result too early freezes the page, so wait until the driver says it is done
+    if (side) while (!gl.isContextLost() && !gl.getProgramParameter(prog, side.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 24));
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getShaderInfoLog(f) || gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -103,7 +102,7 @@ void main(){
 
   async function Water(host, { points, horizon, knock, blur = 2 }) {
     const canvas = host.querySelector('canvas'), img = host.querySelector('img');
-    const s = stage(canvas, WATER, knock); if (!s) return null;
+    const s = await stage(canvas, WATER, knock); if (!s) return null;
     await img.decode().catch(() => {});
     if (!img.naturalWidth) return null;
     const src = await load(img.currentSrc || img.src);
@@ -125,6 +124,7 @@ void main(){
     host.closest('section').addEventListener('pointerdown', e => drop(e.clientX, e.clientY), { passive: true });
     return {
       frame(t) {
+        if (s.gl.isContextLost()) { host.classList.remove('live'); return; }   // phones can drop the graphics; the photo is still underneath
         now = (t - t0) / 1000; const [w, h] = s.size(1.5), [fx, fy] = pos();
         s.f('R', w, h); s.f('F', fx, fy); s.f('T', now); s.fv3('D', drops); s.draw();
         host.classList.add('live');
@@ -139,28 +139,31 @@ void main(){
      camera forward gives true parallax. Units are 1000 to the photo's width. */
   const AISLE = `#version 300 es
 precision highp float;
-uniform sampler2D A, B; uniform vec2 R, M; uniform float c, hh, day, bloom, tpu, bob, g;
+uniform sampler2D A, B; uniform vec2 R, M, foc; uniform float c, hh, day, bloom, tpu, bob, g;
 out vec4 o;
-const vec2 VP = vec2(514., 800.), PS = vec2(1000., 1778.);
-const float WL = 229., WR = 236., FL = 100., BN = 85., AH = 40., EV = 104., RG = 160.;
+// measured from the photo: vanishing point, photo size, walls, floor, bench tops, aisle, eaves, ridge, last bench
+const vec2 VP = vec2(485., 432.), PS = vec2(1000., 817.6);
+const float WL = 125., WR = 127., FL = 52., BN = 43.5, AL = 20., AR = 26., EV = 60., RG = 87., LB = .84;
 float lum(vec3 v){ return dot(v, vec3(.3, .59, .11)); }
 vec3 ph(vec2 p, float l){ return textureLod(A, clamp(p, vec2(2.), PS - 2.) / PS, l).rgb; }
 float el(vec2 p, vec2 q, vec2 r){ return 1. - smoothstep(.66, 1.12, length((p - q) / r)); }
+vec3 fill(vec2 p, vec2 d, float x, float l){    // borrow roof boards from either side of the ridge
+  return mix(ph(p + vec2(-d.x, d.y), l), ph(p + d, l), smoothstep(x - 11., x + 11., p.x));
+}
 vec3 base(vec2 p, float l){                    // the photo with its chandeliers painted out
   vec3 v = ph(p, l);
-  float sd = p.x < 512. ? -1. : 1.;             // slide along the roof line, never across it
-  v = mix(v, ph(p + vec2(sd*122., 29.), l)*1.12, el(p, vec2(508., 572.), vec2(100., 84.)));
-  v = mix(v, ph(p + vec2(88., 0.), l), el(p, vec2(511., 682.), vec2(54., 44.)));
-  v = mix(v, ph(p + vec2(70., 0.), l), el(p, vec2(513., 724.), vec2(40., 28.)));
+  v = mix(v, fill(p, vec2(135., 34.), 491., l), el(p, vec2(512., 92.), vec2(98., 122.)));
+  v = mix(v, fill(p, vec2(48., 11.), 488., l), el(p, vec2(487., 320.), vec2(38., 34.)));
+  v = mix(v, fill(p, vec2(36., 0.), 485., l), el(p, vec2(484., 377.), vec2(25., 24.)));
   return v;
 }
 void lamp(inout vec3 col, vec2 s, vec2 q0, vec2 r, float z, float hit){
   float t = z - c; if (t < .03 || t > hit) return;
   vec2 q = VP + (vec2(0., bob) + s*t) / z;
-  float m = el(q, q0, r);
+  float m = el(q, q0, r) * smoothstep(.10, .30, t);
   vec3 a = ph(q, 0.), b = base(q, 0.);
-  col = max(col + (a - b) * m * smoothstep(.04, .15, t), 0.);
-  col += vec3(1., .72, .42) * .16 * exp(-dot((q - q0)/r, (q - q0)/r)*1.1) * smoothstep(.04, .2, t);
+  col = max(col + (a - b) * m, 0.);
+  col += vec3(1., .72, .42) * .16 * exp(-dot((q - q0)/r, (q - q0)/r)*1.1) * smoothstep(.10, .30, t);
 }
 void main(){
   float asp = R.x / R.y;
@@ -171,8 +174,9 @@ void main(){
   float tw = W / ax; if (tw < t) { t = tw; face = 1; }
   float dr = (RG - EV)/W*ax - s.y; if (dr > 0.) { float x = (RG + bob)/dr; if (x < t) { t = x; face = 2; } }
   if (s.y > 0.) {
-    float q = (BN - bob)/s.y; int f = 3;
-    if (ax*q < AH) { q = (FL - bob)/s.y; f = 4; if (ax*q > AH) { q = AH/ax; f = 5; } }
+    float AH = s.x < 0. ? AL : AR, q = (BN - bob)/s.y; int f = 3;
+    if (c + q > LB) { q = (FL - bob)/s.y; f = 4; }        // past the last bench there is only floor
+    else if (ax*q < AH) { q = (FL - bob)/s.y; f = 4; if (ax*q > AH) { q = AH/ax; f = 5; } }
     if (q < t) { t = q; face = f; }
   }
   float z = c + t;
@@ -181,27 +185,32 @@ void main(){
   vec3 col = base(p, lod);
 
   // the light outside, spilling in
-  vec2 q = s*g / vec2(1000., 1250.) + vec2(.41, .405);
+  vec2 q = s*g / vec2(1000., 1454.5) + foc;
   vec3 outd = texture(B, clamp(q, .002, .998)).rgb;
   vec3 sun = vec3(1., .92, .80);
   float spill = pow(clamp(z, 0., 1.), 7.) * day;
-  float eye = mix(1., .42, smoothstep(.35, .85, c));   // the room falls darker as you near the light
+  float blue = smoothstep(.02, .22, col.b - max(col.r, col.g*.72));      // blue hour turns to daylight as you walk
+  col = mix(col, vec3(.80, .80, .62)*(.30 + 1.15*lum(col) + .25*smoothstep(560., 330., p.y)), blue * day * (face == 0 ? .0 : .85));
+  float eye = mix(1., .46, smoothstep(.40, .88, c));   // the room falls darker as you near the light
   col *= eye;
-  if (face == 4) col += sun*spill*.45; else col += sun*col*spill*.7;
+  if (face == 4) {                              // the runner catches the light; the boards beside it stay in shade
+    float lane = 1. - smoothstep(AL - 4., AL + 14., abs(s.x*t));
+    col = mix(col*.62, col, lane) + sun*spill*mix(.05, .45, lane);
+  } else col += sun*col*spill*.7;
   if (face == 0) {
-    vec2 e = smoothstep(vec2(362., 704.), vec2(372., 716.), p) * (1. - smoothstep(vec2(656., 892.), vec2(668., 899.), p));
-    vec2 i = smoothstep(vec2(372., 716.), vec2(384., 742.), p) * (1. - smoothstep(vec2(644., 888.), vec2(656., 896.), p));
-    float key = 1. - smoothstep(.10, .24, lum(col)/eye);   // keeps the vines around the frame
-    float op = e.x*e.y*mix(key, 1., max(i.x*i.y, smoothstep(.6, .9, c)));
+    vec2 e = smoothstep(vec2(397., 377.), vec2(400., 380.), p) * (1. - smoothstep(vec2(567., 486.), vec2(570., 489.), p));
+    vec2 d = min(p - vec2(398., 379.), vec2(569., 520.) - p);
+    float ring = 1. - smoothstep(9., 17., min(d.x, d.y));       // the string lights stay up around the frame
+    float op = e.x*e.y*(1. - ring * smoothstep(.34, .62, col.r/eye) * (1. - smoothstep(.52, .74, c)));
     col = mix(col, outd*(.35 + .75*day), op * smoothstep(0., .25, day));
   }
-  lamp(col, s, vec2(513., 724.), vec2(36., 26.), .95, t + .02);
-  lamp(col, s, vec2(511., 682.), vec2(50., 40.), .66, t);
-  lamp(col, s, vec2(507., 578.), vec2(88., 70.), .36, t);
+  lamp(col, s, vec2(484., 377.), vec2(22., 21.), .94, t + .02);
+  lamp(col, s, vec2(487., 320.), vec2(35., 31.), .585, t);
+  lamp(col, s, vec2(512., 92.), vec2(92., 116.), .22, t);
 
   // halo around the doorway
-  vec2 dr2 = max(abs(s*tb - vec2(0., 2.)) - vec2(146., 92.), 0.);
-  col += sun * exp(-length(dr2)/(18. + 60.*day)) * .30 * day * (1. - smoothstep(.8, .97, c));
+  vec2 dr2 = max(abs(s*tb - vec2(-1.5, -.5)) - vec2(85., 52.), 0.);
+  col += sun * exp(-length(dr2)/(8. + 30.*day)) * .26 * day * (1. - smoothstep(.8, .97, c));
   if (c > .97) col = mix(col, outd*1.08, smoothstep(.97, .985, c));
   col = mix(col, vec3(1., .992, .992), bloom);
   o = vec4(col, 1.);
@@ -209,25 +218,26 @@ void main(){
 
   async function Aisle(pin, { near, far }) {
     const canvas = pin.querySelector('canvas');
-    const s = stage(canvas, AISLE, false); if (!s) return null;
+    const s = await stage(canvas, AISLE, false); if (!s) return null;
     const [a, b] = await Promise.all([load(near), load(far)]);
     s.tex(0, 'A', a, { mips: true }); s.tex(1, 'B', b);
     s.f('tpu', a.naturalWidth / 1000);
     return {
       frame(p, mx, my) {
+        if (s.gl.isContextLost()) { pin.classList.remove('live'); return; }
         const [w, h] = s.size(1.75), asp = w / h;
-        const hh = Math.min(860, 750 / asp), hw = hh * asp;
-        const c0 = Math.max(0, .47 - 229 / hw);
-        const q = Math.min(1, Math.max(0, p / .78)), c1 = .985;
-        const c = c0 + (c1 - c0) * q, S = (x, y, v) => { v = Math.min(1, Math.max(0, (v - x) / (y - x))); return v * v * (3 - 2 * v); };
+        const S = (x, y, v) => { v = Math.min(1, Math.max(0, (v - x) / (y - x))); return v * v * (3 - 2 * v); };
+        const hh = Math.min(346, 458 / asp), hw = hh * asp, tall = asp < 1;
+        const c = .985 * Math.min(1, Math.max(0, p / .78));
         s.f('R', w, h); s.f('hh', hh); s.f('c', c);
-        s.f('M', mx * hw * .05, my * hh * .04);
-        s.f('bob', Math.sin(c * 44) * 1.3 * (1 - S(.8, .97, c)));
+        s.f('M', mx * hw * .05, my * hh * .03);
+        s.f('bob', Math.sin(c * 44) * .7 * (1 - S(.8, .97, c)));
         s.f('day', S(.05, .72, p)); s.f('bloom', S(.93, 1, p));
-        // how much of the outdoor photo shows: grows with the doorway, then settles
-        const end = Math.min(395, 500 / hh * hw), door = 147 / (1 - c);
+        // how much of the couple's photo shows: faces first, then the whole picture
+        const end = Math.min(470, 545 * asp), door = 85 / (1 - c), k = S(.5, .82, p);
         const half = Math.pow(Math.pow(hw, -4) + Math.pow(door, -4), -.25);
-        s.f('g', end * (asp < 1 ? 1 : .58 + .42 * S(.1, .85, p)) / half);
+        s.f('g', (tall ? 285 + (end - 285) * k : end * (.6 + .4 * S(.1, .85, p))) / half);
+        s.f('foc', tall ? .5 + .035 * k : .5, tall ? .285 + .13 * k : .29);
         s.draw(); pin.classList.add('live');
       }
     };
@@ -252,13 +262,14 @@ void main(){
   o = vec4(a, 1.);
 }`;
 
-  function Pano(canvas) {
-    const s = stage(canvas, PANO, false); if (!s) return null;
+  async function Pano(canvas) {
+    const s = await stage(canvas, PANO, false); if (!s) return null;
     return {
       max: s.gl.getParameter(s.gl.MAX_TEXTURE_SIZE),
       upload: img => s.tex(2, 'A', img, { repeat: true }),
       free: t => t && s.gl.deleteTexture(t),
       frame({ a, b, v, v2, fov, mix }) {
+        if (s.gl.isContextLost()) { canvas.style.visibility = 'hidden'; canvas.parentElement.style.background = 'center / cover url(assets/pano/bridge-sm.webp)'; return; }
         const [w, h] = s.size(1.75);
         s.bind(0, 'A', a); s.bind(1, 'B', b || a);
         s.f('R', w, h); s.f('V', v[0], v[1]); s.f('V2', v2 ? v2[0] : v[0], v2 ? v2[1] : v[1]);

@@ -20,10 +20,15 @@
 
   /* Hero pond */
   const pond = $('#pond');
-  if (!still) quiet(Water(pond, {
+  const settled = new Promise(go => {              // let the page finish loading before the water starts to move
+    const idle = window.requestIdleCallback || (f => setTimeout(f, 1)), soon = () => setTimeout(() => idle(go, { timeout: 1500 }), 1200);
+    if (document.readyState === 'complete') soon(); else addEventListener('load', soon);
+    addEventListener('pointerdown', go, { once: true, passive: true });
+  });
+  if (!still) settled.then(() => quiet(Water(pond, {
     knock: true, horizon: .555,
     points: [[0, .64], [.09, .615], [.18, .565], [.29, .565], [.30, .64], [.36, .635], [.375, .585], [.45, .595], [.50, .62], [.60, .645], [.71, .672], [.785, .705], [.808, .75], [.79, .80], [.70, .85], [.62, .905], [.565, 1], [0, 1]]
-  })).then(w => w && add(pond, w.frame));
+  }))).then(w => w && add(pond, w.frame));
 
   /* The walk */
   const walk = $('#walk'), pin = $('.pin'), lines = $$('.lines p').map(el => ({ el, a: +el.dataset.a, b: +el.dataset.b }));
@@ -31,7 +36,7 @@
     let p = 0, mx = 0, my = 0, tx = 0, ty = 0, aisle = null;
     const target = () => { const r = walk.getBoundingClientRect(); return clamp(-r.top / (r.height - innerHeight), 0, 1); };
     addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { tx = e.clientX / innerWidth * 2 - 1; ty = e.clientY / innerHeight * 2 - 1; } }, { passive: true });
-    near(walk, () => quiet(Aisle(pin, { near: `assets/img/bridge-aisle${small ? '-sm' : ''}.webp`, far: 'assets/img/fence-veil.jpg' })).then(a => { aisle = a; p = target(); }), '1500px 0px');
+    near(walk, () => quiet(Aisle(pin, { near: `assets/img/aisle${small ? '-sm' : ''}.webp`, far: `assets/img/landing${small ? '-sm' : ''}.webp` })).then(a => { aisle = a; p = target(); }), '1500px 0px');
     add(walk, () => {
       p += (target() - p) * .11; mx += (tx - mx) * .05; my += (ty - my) * .05;
       if (aisle) aisle.frame(p, mx, my);
@@ -51,8 +56,8 @@
     suite: { yaw: .86, tall: 1.04, pitch: -.17, text: 'A lit vanity with a stool for each of your people, and somewhere soft to sit down before you go.', hot: { u: .41, v: .56, to: 'arrive', label: 'Back outside' } }
   };
   const box = $('#pano'), cv = $('canvas', box), hot = $('.pano-hot', box), loadMsg = $('.pano-load', box), spotText = $('#spot-text');
-  const start = () => {
-    let view; try { view = Pano(cv); } catch (e) { console.warn(e); }
+  const start = async () => {
+    let view; try { view = await Pano(cv); } catch (e) { console.warn(e); }
     if (!view) { box.style.background = 'center / cover url(assets/pano/bridge-sm.webp)'; return; }
     const state = { a: null, b: null, v: [0, 0], v2: null, mix: 0, fov: 1 };
     const cache = {}; let cur = null, vx = 0, vy = 0, idle = !still, down = null, token = 0, hotBtn = null;
@@ -113,9 +118,66 @@
   };
   near(box, start);
 
+  /* The lake behind the reviews */
+  const lake = $('#lake');
+  if (!still) near(lake, () => quiet(Water(lake, { knock: false, horizon: .70, blur: 3, points: [[0, .725], [.3, .74], [.55, .745], [1, .74], [1, 1], [0, 1]] })).then(w => w && add(lake, w.frame)));
+
   /* Dusk barn */
   const dusk = $('#dusk');
   if (!still) near(dusk, () => quiet(Water(dusk, { knock: false, horizon: .60, blur: 3, points: [[0, .615], [1, .615], [1, 1], [0, 1]] })).then(w => w && add(dusk, w.frame)));
+
+  /* Photos: filter, show all, and a viewer */
+  const gal = $('#gal'), items = $$('li', gal), more = $('#more'), view = $('#view'), big = $('img', view); let set = items, at = 0, from = null; const blank = big.src;
+  gal.classList.add('few');
+  const trim = () => {                           // end the short gallery on a full row
+    if (!gal.classList.contains('few')) return;
+    items.forEach(li => li.classList.remove('cut')); const on = items.filter(li => li.offsetParent); if (on.length < 9) return;
+    const last = on[on.length - 1].offsetTop, row = on.filter(li => li.offsetTop === last); row.forEach(li => li.classList.add('cut'));
+  };
+  trim(); addEventListener('resize', trim);
+  $$('.cats button').forEach(b => b.addEventListener('click', () => {
+    const c = b.dataset.cat; $$('.cats button').forEach(o => o.setAttribute('aria-pressed', o === b));
+    items.forEach(li => { li.hidden = c !== 'all' && li.dataset.cat !== c; });
+    gal.classList.toggle('few', c === 'all' && !more.dataset.open); trim(); more.parentElement.hidden = c !== 'all' || !!more.dataset.open;
+  }));
+  more.addEventListener('click', () => {
+    const first = items.find(li => !li.offsetParent); more.dataset.open = 1; gal.classList.remove('few'); more.parentElement.hidden = true;
+    if (first) $('a', first).focus({ preventScroll: true });
+  });
+  const show = n => {
+    at = (n + set.length) % set.length; const a = $('a', set[at]), t = $('img', a), want = at;
+    big.src = t.src; big.alt = t.alt; $('.cap', view).textContent = t.alt; $('.count', view).textContent = `${at + 1} of ${set.length}`;
+    load(a.href).then(i => { if (at === want && view.open) big.src = i.src; }).catch(() => {});
+    new Image().src = $('a', set[(at + 1) % set.length]).href;
+  };
+  if (view.showModal) {
+    gal.addEventListener('click', e => {
+      const a = e.target.closest('a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault(); from = a; set = items.filter(li => !li.hidden); view.showModal(); show(set.indexOf(a.parentElement));
+    });
+    $('.v-prev', view).addEventListener('click', () => show(at - 1)); $('.v-next', view).addEventListener('click', () => show(at + 1));
+    $('.v-x', view).addEventListener('click', () => view.close());
+    view.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') show(at - 1); if (e.key === 'ArrowRight') show(at + 1); });
+    let sx = null; view.addEventListener('pointerdown', e => { sx = e.clientX; });
+    view.addEventListener('pointerup', e => { if (sx !== null && Math.abs(e.clientX - sx) > 50) show(at + (e.clientX < sx ? 1 : -1)); sx = null; });
+    view.addEventListener('close', () => { big.src = blank; if (from) from.focus({ preventScroll: true }); });
+  }
+
+  /* Menu on small screens */
+  const menu = $('#menu'), menuBtn = $('.menu-btn');
+  menuBtn.addEventListener('click', () => menu.showModal());
+  $('.menu-x').addEventListener('click', () => menu.close());
+  $$('nav a', menu).forEach(a => a.addEventListener('click', () => menu.close()));
+
+  /* Pick a celebration and the form remembers it */
+  $$('.signs a').forEach(a => a.addEventListener('click', () => {
+    $$('.signs a').forEach(o => o.classList.toggle('lit', o === a)); $('#f-type').value = a.dataset.type;
+  }));
+
+  if (!still) {
+    const signs = $$('.signs a'); let n = 0, next = 0;
+    add($('.signs'), t => { if (t < next) return; next = t + 1100; signs[n].classList.remove('glow'); n = (n + 1) % signs.length; signs[n].classList.add('glow'); });
+  }
 
   /* Price */
   const out = $('#sum'), money = n => '$' + Math.round(n).toLocaleString('en-US'); let shown = [3500, 5000], run = 0;
@@ -146,7 +208,7 @@
     e.textContent = text; el.setAttribute('aria-invalid', 'true'); el.setAttribute('aria-describedby', e.id); return false;
   };
   const checks = {
-    name: el => fail(el, el.value.trim() ? '' : 'Tell us who’s getting married.'),
+    name: el => fail(el, el.value.trim() ? '' : 'Tell us who’s asking.'),
     email: el => fail(el, /^\S+@\S+\.\S+$/.test(el.value.trim()) ? '' : 'We need an email address to reply to.')
   };
   Object.keys(checks).forEach(k => form.elements[k].addEventListener('blur', e => { if (e.target.value || e.target.hasAttribute('aria-invalid')) checks[k](e.target); }));
@@ -163,7 +225,7 @@
       } catch (err) { msg.textContent = 'That didn’t go through. Please try again, or call (904) 535-7127.'; }
       btn.disabled = false; btn.textContent = 'Ask for a tour'; return;
     }
-    const body = [`Names: ${d.name}`, `Email: ${d.email}`, d.phone && `Phone: ${d.phone}`, d.date && `Date in mind: ${d.date}`, d.guests && `Guests: ${d.guests}`, d.note && `\n${d.note}`].filter(Boolean).join('\n');
+    const body = [`Names: ${d.name}`, `Email: ${d.email}`, d.phone && `Phone: ${d.phone}`, `Occasion: ${d.type}`, d.when && `Best time for a tour: ${d.when}`, d.date && `Date in mind: ${d.date}`, d.guests && `Guests: ${d.guests}`, d.note && `\n${d.note}`].filter(Boolean).join('\n');
     const a = document.createElement('a');
     a.href = `mailto:${form.dataset.email}?subject=${encodeURIComponent('Tour request from ' + d.name)}&body=${encodeURIComponent(body)}`; a.textContent = 'Open the email and send it';
     msg.replaceChildren('Your request is written. ', a, ', or call (904) 535-7127.');

@@ -1,6 +1,6 @@
 /* Three small WebGL2 scenes, no libraries.
    Water : ripples the reflection in a still photo of the pond.
-   Aisle : rebuilds the bridge interior in 3D from one photo, so you can walk down it.
+   Aisle : rebuilds the bridge interior in 3D from one photo and a close-up of its far end, so you can walk down it.
    Pano  : 360 degree viewer. */
 (() => {
   const VERT = `#version 300 es
@@ -139,22 +139,29 @@ void main(){
      camera forward gives true parallax. Units are 1000 to the photo's width. */
   const AISLE = `#version 300 es
 precision highp float;
-uniform sampler2D A, B; uniform vec2 R, M, foc; uniform float c, hh, day, bloom, tpu, bob, g;
+uniform sampler2D A, B, C; uniform vec2 R, M, foc; uniform float c, hh, day, bloom, tpu, near2, bob, g;
 out vec4 o;
 // measured from the photo: vanishing point, photo size, walls, floor, bench tops, aisle, eaves, ridge, last bench
-const vec2 VP = vec2(485., 432.), PS = vec2(1000., 817.6);
-const float WL = 125., WR = 127., FL = 52., BN = 43.5, AL = 20., AR = 26., EV = 60., RG = 87., LB = .84;
+const vec2 VP = vec2(485.8, 388.), PS = vec2(1000., 807.2);
+const vec2 C0 = vec2(280.3, 246.6), CS = vec2(418.5, 337.8);   // where the close-up of the far end sits in the full picture
+const float WL = 125., WR = 125., FL = 54., BN = 45., AL = 22., AR = 31., EV = 62., RG = 88., LB = .85;
 float lum(vec3 v){ return dot(v, vec3(.3, .59, .11)); }
-vec3 ph(vec2 p, float l){ return textureLod(A, clamp(p, vec2(2.), PS - 2.) / PS, l).rgb; }
+vec3 ph(vec2 p, float l){
+  vec3 v = textureLod(A, clamp(p, vec2(2.), PS - 2.) / PS, l).rgb;
+  vec2 e = min(p - C0, C0 + CS - p);
+  float w = smoothstep(2., 16., min(e.x, e.y));               // inside the close-up, use its finer detail
+  if (w > 0.) v = mix(v, textureLod(C, (p - C0) / CS, max(0., l + near2)).rgb, w);
+  return v;
+}
 float el(vec2 p, vec2 q, vec2 r){ return 1. - smoothstep(.66, 1.12, length((p - q) / r)); }
 vec3 fill(vec2 p, vec2 d, float x, float l){    // borrow roof boards from either side of the ridge
   return mix(ph(p + vec2(-d.x, d.y), l), ph(p + d, l), smoothstep(x - 11., x + 11., p.x));
 }
 vec3 base(vec2 p, float l){                    // the photo with its chandeliers painted out
   vec3 v = ph(p, l);
-  v = mix(v, fill(p, vec2(135., 34.), 491., l), el(p, vec2(512., 92.), vec2(98., 122.)));
-  v = mix(v, fill(p, vec2(48., 11.), 488., l), el(p, vec2(487., 320.), vec2(38., 34.)));
-  v = mix(v, fill(p, vec2(36., 0.), 485., l), el(p, vec2(484., 377.), vec2(25., 24.)));
+  v = mix(v, fill(p, vec2(135., 34.), 491., l), el(p, vec2(510., 70.), vec2(98., 118.)));
+  v = mix(v, fill(p, vec2(52., 11.), 490., l), el(p, vec2(494., 270.), vec2(40., 36.)));
+  v = mix(v, fill(p, vec2(38., 0.), 489., l), el(p, vec2(490., 328.), vec2(26., 27.)));
   return v;
 }
 void lamp(inout vec3 col, vec2 s, vec2 q0, vec2 r, float z, float hit){
@@ -162,7 +169,9 @@ void lamp(inout vec3 col, vec2 s, vec2 q0, vec2 r, float z, float hit){
   vec2 q = VP + (vec2(0., bob) + s*t) / z;
   float m = el(q, q0, r) * smoothstep(.10, .30, t);
   vec3 a = ph(q, 0.), b = base(q, 0.);
-  col = max(col + (a - b) * m, 0.);
+  vec3 d = a - b;
+  if (z > .9) d *= mix(1., (1. - smoothstep(.02, .2, day)) * smoothstep(-.12, -.02, a.r - a.b), smoothstep(331., 337., q.y));   // lamps seen through the doorway fade as the view changes
+  col = max(col + d * m, 0.);
   col += vec3(1., .72, .42) * .16 * exp(-dot((q - q0)/r, (q - q0)/r)*1.1) * smoothstep(.10, .30, t);
 }
 void main(){
@@ -198,30 +207,30 @@ void main(){
     col = mix(col*.62, col, lane) + sun*spill*mix(.05, .45, lane);
   } else col += sun*col*spill*.7;
   if (face == 0) {
-    vec2 e = smoothstep(vec2(397., 377.), vec2(400., 380.), p) * (1. - smoothstep(vec2(567., 486.), vec2(570., 489.), p));
-    vec2 d = min(p - vec2(398., 379.), vec2(569., 520.) - p);
+    vec2 e = smoothstep(vec2(401., 335.), vec2(404., 338.), p) * (1. - smoothstep(vec2(572., 442.), vec2(575., 445.), p));
+    vec2 d = min(p - vec2(402., 336.), vec2(574., 480.) - p);
     float ring = 1. - smoothstep(9., 17., min(d.x, d.y));       // the string lights stay up around the frame
-    float op = e.x*e.y*(1. - ring * smoothstep(.34, .62, col.r/eye) * (1. - smoothstep(.52, .74, c)));
+    float op = e.x*e.y*(1. - ring * smoothstep(.34, .62, col.r/eye) * smoothstep(-.02, .06, (col.r - col.b)/eye) * (1. - smoothstep(.52, .74, c)));
     col = mix(col, outd*(.35 + .75*day), op * smoothstep(0., .25, day));
   }
-  lamp(col, s, vec2(484., 377.), vec2(22., 21.), .94, t + .02);
-  lamp(col, s, vec2(487., 320.), vec2(35., 31.), .585, t);
-  lamp(col, s, vec2(512., 92.), vec2(92., 116.), .22, t);
+  lamp(col, s, vec2(490., 328.), vec2(23., 24.), .94, t + .02);
+  lamp(col, s, vec2(494., 270.), vec2(37., 33.), .585, t);
+  lamp(col, s, vec2(510., 70.), vec2(92., 112.), .22, t);
 
   // halo around the doorway
-  vec2 dr2 = max(abs(s*tb - vec2(-1.5, -.5)) - vec2(85., 52.), 0.);
+  vec2 dr2 = max(abs(s*tb - vec2(2., 1.)) - vec2(86., 53.), 0.);
   col += sun * exp(-length(dr2)/(8. + 30.*day)) * .26 * day * (1. - smoothstep(.8, .97, c));
   if (c > .97) col = mix(col, outd*1.08, smoothstep(.97, .985, c));
-  col = mix(col, vec3(1., .992, .992), bloom);
+  col = mix(col, vec3(.933, .949, .973), bloom);
   o = vec4(col, 1.);
 }`;
 
-  async function Aisle(pin, { near, far }) {
+  async function Aisle(pin, { near, close, far }) {
     const canvas = pin.querySelector('canvas');
     const s = await stage(canvas, AISLE, false); if (!s) return null;
-    const [a, b] = await Promise.all([load(near), load(far)]);
-    s.tex(0, 'A', a, { mips: true }); s.tex(1, 'B', b);
-    s.f('tpu', a.naturalWidth / 1000);
+    const [a, c2, b] = await Promise.all([load(near), load(close), load(far)]);
+    s.tex(0, 'A', a, { mips: true }); s.tex(1, 'B', b); s.tex(2, 'C', c2, { mips: true });
+    s.f('tpu', a.naturalWidth / 1000); s.f('near2', Math.log2(c2.naturalWidth / 418.5 / (a.naturalWidth / 1000)));
     return {
       frame(p, mx, my) {
         if (s.gl.isContextLost()) { pin.classList.remove('live'); return; }
